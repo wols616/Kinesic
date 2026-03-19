@@ -1,10 +1,7 @@
-import React, { useRef, useState, useEffect } from 'react'
+import React, { useRef, useState, useEffect, useCallback } from 'react'
 import * as faceapi from 'face-api.js'
-
-// SPA que usa la cámara y el micrófono simultáneamente.
-// - Módulo de emociones: face-api.js para detección y expresiones.
-// - Módulo de voz: Web Speech API para transcripción en tiempo real.
-// Comentarios en español explican cada sección.
+import { jobProfiles } from './data/jobProfiles'
+import { analyzeInterviewResponse, generateFinalReport } from './utils/geminiAnalysis'
 
 export default function App() {
   const videoRef = useRef(null)
@@ -13,12 +10,40 @@ export default function App() {
   const detectionInterval = useRef(null)
   const streamRef = useRef(null)
 
+  // Estados para el flujo principal
+  const [screen, setScreen] = useState('welcome') // welcome | instructions | interview | results
+  const [selectedProfile, setSelectedProfile] = useState(null)
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0)
+  const [questions, setQuestions] = useState([])
+
+  // Estados para captura y análisis
   const [running, setRunning] = useState(false)
   const [error, setError] = useState(null)
   const [transcript, setTranscript] = useState('')
   const [emotionsLog, setEmotionsLog] = useState([])
+  const [analyzing, setAnalyzing] = useState(false)
+  const [allResponses, setAllResponses] = useState([])
+  const [finalReport, setFinalReport] = useState(null)
+  const [sessionStartTime, setSessionStartTime] = useState(null)
+  const [questionStartTime, setQuestionStartTime] = useState(null)
 
-  // Cargar modelos de face-api.js desde /models (coloca los archivos en public/models)
+  const attachStreamToVideo = useCallback(async () => {
+    const video = videoRef.current
+    const stream = streamRef.current
+    if (!video || !stream) return
+
+    if (video.srcObject !== stream) {
+      video.srcObject = stream
+    }
+
+    try {
+      await video.play()
+    } catch (e) {
+      // Autoplay puede fallar dependiendo del navegador; el video igualmente queda enlazado.
+    }
+  }, [])
+
+  // Cargar modelos de face-api.js
   useEffect(() => {
     let mounted = true
     async function loadModels() {
@@ -28,36 +53,46 @@ export default function App() {
           faceapi.nets.tinyFaceDetector.loadFromUri(base),
           faceapi.nets.faceExpressionNet.loadFromUri(base),
         ])
-        if (mounted) console.log('Modelos de face-api cargados')
+        if (mounted) console.log('Modelos cargados')
       } catch (err) {
         console.error('Error cargando modelos:', err)
-        setError('No se pudieron cargar los modelos de face-api.js. Colócalos en /public/models')
       }
     }
     loadModels()
     return () => { mounted = false }
   }, [])
 
-  // Iniciar permisos y flujos (video + audio + reconocimiento de voz)
-  const start = async () => {
+  // Al seleccionar un perfil, cargar sus preguntas
+  const handleSelectProfile = (profileId) => {
+    const profile = jobProfiles.find((p) => p.id === profileId)
+    if (profile) {
+      setSelectedProfile(profile)
+      setQuestions(profile.questions)
+      setCurrentQuestionIndex(0)
+      setScreen('instructions')
+    }
+  }
+
+  // Iniciar la entrevista
+  const startInterview = async () => {
     setError(null)
     setTranscript('')
     setEmotionsLog([])
+    const now = Date.now()
+    setQuestionStartTime(now)
+    setSessionStartTime((prev) => prev || now)
+
+    // Importante: montamos primero la UI de entrevista para que exista el <video />
+    // antes de intentar asignar srcObject.
+    setScreen('interview')
 
     try {
-      // Pedir permisos de cámara y micrófono
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
       streamRef.current = stream
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        await videoRef.current.play()
-      }
+      await attachStreamToVideo()
 
-      // Iniciar reconocimiento de voz (Web Speech API)
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-      if (!SpeechRecognition) {
-        setError('Web Speech API no está disponible en este navegador.')
-      } else {
+      if (SpeechRecognition) {
         const recog = new SpeechRecognition()
         recog.continuous = true
         recog.interimResults = true
@@ -75,26 +110,31 @@ export default function App() {
         }
 
         recog.onerror = (e) => {
-          console.error('Speech recognition error', e)
-          setError('Error en reconocimiento de voz: ' + e.error)
+          console.error('Error micrófono:', e)
         }
 
         recog.start()
         recognitionRef.current = recog
       }
 
-      // Iniciar detección de emociones a ~10 FPS
       detectionInterval.current = startEmotionLoop(100)
-
       setRunning(true)
     } catch (err) {
-      console.error('Error al iniciar medios:', err)
-      setError('Permiso de cámara/micrófono denegado o error al acceder al hardware.')
-      stop() // asegurar limpieza parcial
+      console.error('Error iniciando:', err)
+      setError('Permiso de cámara/micrófono denegado.')
+      cleanupMedia()
     }
   }
 
-  // Loop de detección: usa setInterval a intervalo cercano a 100ms (~10 FPS)
+  // Si el stream se obtuvo antes de que el <video> exista (primera pregunta),
+  // al renderizar la pantalla de entrevista lo conectamos.
+  useEffect(() => {
+    if (screen === 'interview') {
+      attachStreamToVideo()
+    }
+  }, [screen, attachStreamToVideo])
+
+  // Loop de detección de emociones
   const startEmotionLoop = (msInterval = 100) => {
     const id = setInterval(async () => {
       try {
@@ -102,23 +142,18 @@ export default function App() {
         const canvas = canvasRef.current
         if (!video || video.paused || video.ended) return
 
-        // Ajustar canvas al tamaño del video
         if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
           canvas.width = video.videoWidth
           canvas.height = video.videoHeight
         }
 
-        // Opciones ligeras para rendimiento
         const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 })
         const detection = await faceapi.detectSingleFace(video, options).withFaceExpressions()
 
         const ctx = canvas ? canvas.getContext('2d') : null
-        if (ctx) {
-          ctx.clearRect(0, 0, canvas.width, canvas.height)
-        }
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height)
 
         if (detection && detection.expressions) {
-          // Determinar la emoción dominante
           const expressions = detection.expressions
           let dominant = 'neutral'
           let max = 0
@@ -126,10 +161,8 @@ export default function App() {
             if (v > max) { max = v; dominant = k }
           })
 
-          // Registrar la emoción con timestamp
           setEmotionsLog((prev) => [...prev, { t: Date.now(), emotion: dominant, score: max }])
 
-          // Dibujar etiqueta sobre el video
           if (ctx) {
             ctx.font = '18px sans-serif'
             ctx.fillStyle = 'rgba(0,0,0,0.6)'
@@ -138,100 +171,516 @@ export default function App() {
             const metrics = ctx.measureText(text)
             const w = metrics.width + padding * 2
             const h = 28
-            // dibujar caja en esquina superior izquierda
             ctx.fillRect(10, 10, w, h)
             ctx.fillStyle = '#fff'
             ctx.fillText(text, 10 + padding, 10 + 20)
           }
         }
       } catch (err) {
-        console.error('Error en loop de detección:', err)
+        console.error('Error detección:', err)
       }
     }, msInterval)
     return id
   }
 
-  // Detener flujos y descargar log JSON
-  const stop = () => {
+  // Limpiar media
+  const cleanupMedia = () => {
     setRunning(false)
 
-    // Parar reconocimiento
     if (recognitionRef.current) {
-      try { recognitionRef.current.stop() } catch (e) { /* ignore */ }
+      try { recognitionRef.current.stop() } catch (e) {}
       recognitionRef.current = null
     }
 
-    // Parar detección
     if (detectionInterval.current) {
       clearInterval(detectionInterval.current)
       detectionInterval.current = null
     }
 
-    // Parar tracks de media
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null
     }
+  }
 
-    // Generar JSON con resumen
-    const summary = {
-      startedAt: Date.now(),
-      stoppedAt: Date.now(),
-      emotions: emotionsLog,
-      transcript: transcript,
+  // Procesar respuesta y avanzar
+  const nextQuestion = async () => {
+    setAnalyzing(true)
+
+    try {
+      const currentQuestion = questions[currentQuestionIndex]
+      const now = Date.now()
+      const startedAt = questionStartTime || sessionStartTime || now
+      const durationMin = Math.max(1, now - startedAt) / 60000
+      const palabras = (transcript || '').split(/\s+/).filter(Boolean)
+      const muletillasMatch = (transcript || '').toLowerCase().match(/\b(eh+|emm+|mmm+|este|pues|como que|no sé|no se)\b/g) || []
+
+      const speechMetrics = {
+        palabrasPorMinuto: Math.round(palabras.length / durationMin),
+        totalPalabras: palabras.length,
+        muletillas: muletillasMatch.length,
+      }
+
+      let geminiAnalysis = null
+      if (import.meta.env.VITE_GEMINI_API_KEY) {
+        geminiAnalysis = await analyzeInterviewResponse(
+          currentQuestion.text,
+          transcript,
+          selectedProfile.name,
+          emotionsLog,
+          speechMetrics
+        )
+      }
+
+      const newResponse = {
+        questionId: currentQuestion.id,
+        questionText: currentQuestion.text,
+        response: transcript,
+        emotions: emotionsLog,
+        metrics: speechMetrics,
+        geminiAnalysis,
+      }
+
+      const updatedResponses = [...allResponses, newResponse]
+      setAllResponses(updatedResponses)
+
+      setTranscript('')
+      setEmotionsLog([])
+      cleanupMedia()
+
+      if (currentQuestionIndex + 1 < questions.length) {
+        setCurrentQuestionIndex(currentQuestionIndex + 1)
+        setTimeout(() => {
+          setAnalyzing(false)
+          startInterview()
+        }, 1500)
+      } else {
+        await finishInterview(updatedResponses)
+      }
+    } catch (err) {
+      console.error('Error analizando:', err)
+      setError(`Error: ${err.message}`)
+      setAnalyzing(false)
+    }
+  }
+
+  // Terminar entrevista
+  const finishInterview = async (responsesOverride) => {
+    try {
+      let report = null
+      const responsesForReport = responsesOverride || allResponses
+
+      if (import.meta.env.VITE_GEMINI_API_KEY && responsesForReport.length > 0) {
+        const totalDuration = Math.max(1, Math.round((Date.now() - (sessionStartTime || Date.now())) / 60000))
+        report = await generateFinalReport(responsesForReport, selectedProfile.name, totalDuration)
+      }
+
+      setFinalReport(report)
+      setScreen('results')
+      setAnalyzing(false)
+    } catch (err) {
+      console.error('Error generando reporte:', err)
+      setError(`Error en reporte: ${err.message}`)
+      setAnalyzing(false)
+    }
+  }
+
+  // Descargar JSON
+  const downloadReport = () => {
+    const data = {
+      profile: selectedProfile,
+      totalResponses: allResponses.length,
+      finalReport,
+      allResponses,
+      timestamp: new Date().toISOString(),
     }
 
-    const blob = new Blob([JSON.stringify(summary, null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'session-summary.json'
+    a.download = `entrevista-${selectedProfile.id}-${Date.now()}.json`
     a.click()
     URL.revokeObjectURL(url)
   }
 
   // Limpiar al desmontar
   useEffect(() => {
-    return () => {
-      if (detectionInterval.current) clearInterval(detectionInterval.current)
-      if (recognitionRef.current) try { recognitionRef.current.stop() } catch (e) {}
-      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop())
-    }
+    return () => cleanupMedia()
   }, [])
 
-  return (
-    <div className="app">
-      <div className="max-w-6xl w-full grid grid-cols-12 gap-4">
-        <div className="col-span-8 panel-bg p-4 rounded-lg">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-lg font-semibold">Video (Emociones)</h2>
-            <div className="flex gap-2">
-              <button onClick={start} disabled={running} className="px-3 py-1 bg-green-600 rounded text-sm">Iniciar Sesión</button>
-              <button onClick={stop} disabled={!running} className="px-3 py-1 bg-red-600 rounded text-sm">Detener</button>
+  // VISTAS
+  const renderWelcome = () => (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div className="space-y-3">
+        <div className="inline-flex items-center gap-2 badge-soft px-3 py-1 text-xs uppercase tracking-wide">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
+          Sistema inteligente de evaluación
+        </div>
+        <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold leading-tight">
+          Entrena para tu entrevista laboral con análisis de IA.
+        </h1>
+        <p className="muted max-w-2xl text-base md:text-lg">
+          TrueWay Careers utiliza visión por computador y tecnología de Gemini para analizar tu desempeño.
+          Elige un perfil y comienza.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-8">
+        {jobProfiles.map((profile) => (
+          <button
+            key={profile.id}
+            onClick={() => handleSelectProfile(profile.id)}
+            className="panel-bg p-4 sm:p-5 text-left rounded-lg border border-soft hover:bg-slate-800/40 transition-colors"
+          >
+            <p className="muted text-xs uppercase tracking-wide mb-1">Simulador</p>
+            <h3 className="text-lg font-semibold mb-1">{profile.name}</h3>
+            <p className="muted text-sm mb-3">{profile.description}</p>
+            <p className="text-xs badge-soft px-2 py-1 rounded-full inline-block">
+              {profile.questions.length} preguntas
+            </p>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+
+  const renderInstructions = () => (
+    <div className="max-w-3xl mx-auto space-y-6">
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-semibold mb-2">Instrucciones</h1>
+        <p className="muted">Perfil: <span className="text-white font-medium">{selectedProfile.name}</span></p>
+      </div>
+
+      <div className="panel-bg p-4 sm:p-6 space-y-4">
+        <div>
+          <h2 className="text-lg font-semibold mb-3">Antes de comenzar:</h2>
+          <ul className="space-y-2 text-sm muted list-disc list-inside">
+            <li>Busca un lugar bien iluminado y tranquilo.</li>
+            <li>Usa auriculares o un micrófono externo para mejor calidad.</li>
+            <li>Asegúrate de que tu cámara web funciona.</li>
+            <li>Responde como si fuera una entrevista real.</li>
+            <li>No hay respuestas "correctas", el análisis mide tu comunicación.</li>
+          </ul>
+        </div>
+
+        <div>
+          <h2 className="text-lg font-semibold mb-3">Durante la entrevista:</h2>
+          <ul className="space-y-2 text-sm muted list-disc list-inside">
+            <li>Se te harán {questions.length} preguntas, una por una.</li>
+            <li>Tu cámara capturará expresiones; tu micrófono, tu voz.</li>
+            <li>Presiona "Respuesta lista" cuando termines cada respuesta.</li>
+            <li>Evita muletillas para mejorar la claridad percibida.</li>
+            <li>Mantén un tono conversacional y profesional.</li>
+          </ul>
+        </div>
+
+        <div className="bg-black/20 rounded-lg p-4 border border-soft">
+          <p className="text-xs muted mb-2">API Integration:</p>
+          <p className="text-xs">
+            {import.meta.env.VITE_GEMINI_API_KEY
+              ? `✓ Gemini API configurada (${(import.meta.env.VITE_GEMINI_MODEL || 'gemini-2.5-flash')})`
+              : '⚠ Gemini API no configurada'}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col md:flex-row gap-3">
+        <button
+          onClick={() => setScreen('welcome')}
+          className="btn-ghost px-4 py-2 flex-1 md:flex-none"
+        >
+          ← Atrás
+        </button>
+        <button
+          onClick={startInterview}
+          className="btn-primary px-4 py-2 flex-1"
+        >
+          Comenzar entrevista →
+        </button>
+      </div>
+    </div>
+  )
+
+  const currentQuestion = questions[currentQuestionIndex]
+  const progress = ((currentQuestionIndex + 1) / questions.length) * 100
+
+  const renderInterview = () => (
+    <div className="max-w-5xl mx-auto space-y-4">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <p className="text-sm muted">
+            Pregunta {currentQuestionIndex + 1} de {questions.length}
+          </p>
+          <p className="text-sm font-medium">{Math.round(progress)}%</p>
+        </div>
+        <div className="h-1.5 bg-black/30 rounded-full overflow-hidden border border-soft">
+          <div
+            className="h-full bg-gradient-to-r from-emerald-400 to-emerald-300"
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 space-y-3">
+          <div className="panel-bg p-4">
+            <p className="muted text-xs uppercase tracking-wide mb-2">Pregunta</p>
+            <p className="text-base sm:text-lg font-medium leading-relaxed">{currentQuestion.text}</p>
+            {currentQuestion.timeLimit && (
+              <p className="text-xs muted mt-2">Tiempo sugerido: ~{currentQuestion.timeLimit} segundos</p>
+            )}
+          </div>
+
+          <div className="panel-bg p-3">
+            <div className="relative rounded-lg overflow-hidden border border-soft bg-black/20 aspect-video max-h-[45vh]">
+              <video
+                ref={videoRef}
+                className="w-full h-full object-cover"
+                playsInline
+                muted
+                autoPlay
+                onLoadedMetadata={() => {
+                  attachStreamToVideo()
+                }}
+              />
+              <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
             </div>
           </div>
 
-          <div className="relative">
-            <video ref={videoRef} className="w-full rounded" playsInline muted />
-            <canvas ref={canvasRef} className="absolute left-0 top-0 w-full h-full pointer-events-none" />
-          </div>
-
-          <p className="mt-3 muted text-sm">La detección se ejecuta a ~10 FPS para mejorar el rendimiento.</p>
-          {error && <p className="mt-2 text-red-400">{error}</p>}
+          {error && (
+            <div className="bg-red-500/20 border border-red-500/40 rounded-lg p-3 text-sm danger-text">
+              {error}
+            </div>
+          )}
         </div>
 
-        <div className="col-span-4 panel-bg p-4 rounded-lg flex flex-col">
-          <h2 className="text-lg font-semibold">Transcripción (voz)</h2>
-          <div className="mt-2 flex-1 overflow-auto bg-black/20 p-2 rounded">
-            <pre className="whitespace-pre-wrap text-sm">{transcript || <span className="muted">(Aquí aparecerá la transcripción en tiempo real)</span>}</pre>
+        <div className="space-y-3">
+          <div className="panel-bg p-3 rounded-lg space-y-2">
+            <p className="text-xs uppercase tracking-wide muted mb-1">Estado</p>
+            {running ? (
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <p className="text-sm">Grabando respuesta...</p>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-400">Listo para grabación</p>
+            )}
           </div>
 
-          <div className="mt-3 text-sm muted">
-            <p>Cuando presiones "Detener" se descargará un log JSON con el resumen.</p>
-            <p className="mt-2">Nota: Coloca los modelos de face-api.js en <strong>/public/models</strong> (tiny_face_detector & face_expression_model).</p>
+          <div className="panel-bg p-3 rounded-lg flex flex-col min-h-0">
+            <p className="text-xs uppercase tracking-wide muted mb-2">Transcripción</p>
+            <div className="max-h-48 lg:max-h-none overflow-auto bg-black/20 rounded p-2 border border-soft text-xs leading-relaxed">
+              <pre className="whitespace-pre-wrap text-slate-300">
+                {transcript || <span className="muted italic">(transcripción aparecerá aquí)</span>}
+              </pre>
+            </div>
+          </div>
+
+          <div className="lg:static sticky bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]">
+            <button
+              onClick={nextQuestion}
+              disabled={!running || analyzing}
+              className="btn-primary w-full py-3 disabled:opacity-50 disabled:cursor-not-allowed text-sm shadow-lg shadow-black/30"
+            >
+              {analyzing
+                ? 'Analizando con IA…'
+                : currentQuestionIndex + 1 === questions.length
+                  ? 'Finalizar entrevista y analizar'
+                  : 'Terminar respuesta y analizar'}
+            </button>
+            {analyzing && (
+              <p className="text-[11px] muted text-center mt-2">
+                Esto puede tardar unos segundos (Gemini).
+              </p>
+            )}
           </div>
         </div>
       </div>
+    </div>
+  )
+
+  const renderResults = () => (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-semibold mb-1">Reporte de entrevista</h1>
+        <p className="muted text-sm">Perfil: {selectedProfile.name}</p>
+      </div>
+
+      {!import.meta.env.VITE_GEMINI_API_KEY && (
+        <div className="panel-bg p-4 text-sm">
+          <p className="font-medium">Gemini no está configurado.</p>
+          <p className="muted text-xs mt-1">
+            Agrega tu API key en <strong>.env.local</strong> como <strong>VITE_GEMINI_API_KEY</strong> y reinicia el dev server
+            para ver el análisis de IA.
+          </p>
+        </div>
+      )}
+
+      {finalReport && (
+        <div className="space-y-4">
+          <div className="panel-bg p-6 border-l-4 border-emerald-400 space-y-3">
+            <p className="text-xs uppercase tracking-wide muted">Resumen ejecutivo</p>
+            <p className="text-base leading-relaxed">{finalReport.resumen_ejecutivo}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 text-sm">
+              <div>
+                <p className="muted text-xs mb-1">Compatibilidad con perfil</p>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 bg-black/30 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400"
+                      style={{ width: `${finalReport.compatibilidad_perfil}%` }}
+                    />
+                  </div>
+                  <span className="font-semibold">{finalReport.compatibilidad_perfil}%</span>
+                </div>
+              </div>
+              <div>
+                <p className="muted text-xs mb-1">Recomendación final</p>
+                <p className="font-medium text-emerald-300 text-sm">{finalReport.recomendacion_final}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="panel-bg p-4 space-y-2">
+              <p className="text-xs uppercase tracking-wide muted">Fortalezas clave</p>
+              <ul className="space-y-1 text-sm">
+                {finalReport.fortalezas_clave.map((f, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="text-emerald-400 mt-0.5">✓</span>
+                    <span>{f}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="panel-bg p-4 space-y-2">
+              <p className="text-xs uppercase tracking-wide muted">Oportunidades de desarrollo</p>
+              <ul className="space-y-1 text-sm">
+                {finalReport.oportunidades_desarrollo.map((o, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="text-yellow-500 mt-0.5">→</span>
+                    <span>{o}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        <p className="text-sm font-semibold">Análisis detallado por pregunta</p>
+        {allResponses.map((resp, idx) => (
+          <div key={idx} className="panel-bg p-4 space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+              <div className="flex-1">
+                <p className="text-xs muted uppercase mb-1">Pregunta {idx + 1}</p>
+                <p className="font-medium text-sm">{resp.questionText}</p>
+              </div>
+              {resp.geminiAnalysis && (
+                <div className="sm:text-right">
+                  <p className="text-xl sm:text-2xl font-bold text-emerald-400">{resp.geminiAnalysis.puntuacion}/100</p>
+                  <p className="text-xs muted">{resp.geminiAnalysis.recomendacion}</p>
+                </div>
+              )}
+            </div>
+            {resp.geminiAnalysis && (
+              <div className="text-sm space-y-2">
+                <p className="muted italic">{resp.geminiAnalysis.feedback_conciso}</p>
+                <div className="flex flex-wrap gap-2">
+                  <p className="text-xs muted">Relevancia:</p>
+                  <p className="text-xs font-medium">{resp.geminiAnalysis.relevancia}</p>
+                </div>
+                {Array.isArray(resp.geminiAnalysis.puntos_fuertes) && resp.geminiAnalysis.puntos_fuertes.length > 0 && (
+                  <div className="mt-2">
+                    <p className="text-xs muted uppercase tracking-wide mb-1">Puntos fuertes</p>
+                    <ul className="text-xs space-y-1">
+                      {resp.geminiAnalysis.puntos_fuertes.slice(0, 3).map((p, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="text-emerald-400 mt-0.5">✓</span>
+                          <span>{p}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {Array.isArray(resp.geminiAnalysis.areas_mejora) && resp.geminiAnalysis.areas_mejora.length > 0 && (
+                  <div className="mt-2">
+                    <p className="text-xs muted uppercase tracking-wide mb-1">Áreas de mejora</p>
+                    <ul className="text-xs space-y-1">
+                      {resp.geminiAnalysis.areas_mejora.slice(0, 2).map((p, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="text-yellow-500 mt-0.5">→</span>
+                          <span>{p}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-col md:flex-row gap-3">
+        <button
+          onClick={() => {
+            setScreen('welcome')
+            setSelectedProfile(null)
+            setCurrentQuestionIndex(0)
+            setAllResponses([])
+            setFinalReport(null)
+          }}
+          className="btn-ghost px-4 py-2 flex-1 md:flex-none"
+        >
+          ← Volver a inicio
+        </button>
+        <button onClick={downloadReport} className="btn-primary px-4 py-2 flex-1">
+          ↓ Descargar reporte JSON
+        </button>
+      </div>
+    </div>
+  )
+
+  let screenContent
+  if (screen === 'welcome') screenContent = renderWelcome()
+  else if (screen === 'instructions') screenContent = renderInstructions()
+  else if (screen === 'interview') screenContent = renderInterview()
+  else if (screen === 'results') screenContent = renderResults()
+
+  return (
+    <div className="app-shell">
+      <header className="app-header px-3 sm:px-4 md:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-white flex items-center justify-center overflow-hidden shrink-0">
+            <img
+              src="/logo.png"
+              alt="TrueWay"
+              className="h-full w-full object-contain"
+            />
+          </div>
+          <div className="min-w-0">
+            <p className="uppercase tracking-[0.18em] text-[11px] text-emerald-200">TrueWay Careers</p>
+            <p className="text-xs muted truncate">Test de entrevista con IA</p>
+          </div>
+        </div>
+        <button
+          onClick={() => {
+            setScreen('welcome')
+            setSelectedProfile(null)
+            cleanupMedia()
+          }}
+          className="text-xs muted hover:text-white transition-colors whitespace-nowrap shrink-0"
+        >
+          Ir a inicio
+        </button>
+      </header>
+
+      <main className="app-content flex-1 px-3 sm:px-4 md:px-8 py-4 sm:py-5 overflow-auto">
+        {screenContent}
+      </main>
     </div>
   )
 }

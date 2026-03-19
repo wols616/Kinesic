@@ -1,17 +1,117 @@
-:root {
-  --bg: #0b1220;
-  --panel: #0f1724;
-  --muted: #94a3b8;
-}
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-html,body,#root { height: 100%; margin: 0; }
-body { font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial; background: var(--bg); color: white; }
+:root {
+  --bg: #0b1a05;
+  --bg-soft: #1c2e02;
+  --bg-softer: #263f05;
+  --accent: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --muted: #c4d4b3;
+  --danger: #f97373;
+}
 
-.app { min-height: 100vh; display:flex; align-items:center; justify-content:center; padding:1rem }
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
 
-.panel-bg { background-color: var(--panel); }
-.muted { color: var(--muted); }
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+  background: radial-gradient(circle at top, #274308 0, var(--bg) 55%);
+  color: var(--accent);
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  backdrop-filter: blur(16px);
+  background: linear-gradient(to right, rgba(28, 46, 2, 0.95), rgba(12, 19, 3, 0.95));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.app-sidebar {
+  background: linear-gradient(to bottom, rgba(28, 46, 2, 0.98), rgba(14, 22, 4, 0.98));
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.app-content {
+  background: radial-gradient(circle at top left, rgba(67, 103, 15, 0.4), transparent 55%),
+    radial-gradient(circle at bottom right, rgba(16, 24, 9, 0.8), #050807);
+}
+
+.panel-bg {
+  background-color: var(--bg-soft);
+  border-radius: 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.badge-soft {
+  background-color: var(--accent-soft);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.pill-tab {
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.pill-tab-active {
+  background: #ffffff;
+  color: #1c2e02;
+  border-color: #ffffff;
+}
+
+.pill-tab-inactive {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #ffffff, #dfe9c7);
+  color: #1c2e02;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.03);
+}
+
+.btn-ghost {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.chip-metric {
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.border-soft {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.danger-text {
+  color: var(--danger);
+}
