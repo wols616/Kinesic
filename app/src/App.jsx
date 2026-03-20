@@ -9,6 +9,7 @@ export default function App() {
   const recognitionRef = useRef(null)
   const detectionInterval = useRef(null)
   const streamRef = useRef(null)
+  const transcriptRef = useRef(null)
 
   // Estados para el flujo principal
   const [screen, setScreen] = useState('welcome') // welcome | instructions | interview | results
@@ -309,6 +310,13 @@ export default function App() {
     return () => cleanupMedia()
   }, [])
 
+  // Auto-scroll de transcripción
+  useEffect(() => {
+    if (transcriptRef.current) {
+      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight
+    }
+  }, [transcript])
+
   // VISTAS
   const renderWelcome = () => (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -470,7 +478,10 @@ export default function App() {
 
           <div className="panel-bg p-3 rounded-lg flex flex-col min-h-0">
             <p className="text-xs uppercase tracking-wide muted mb-2">Transcripción</p>
-            <div className="max-h-48 lg:max-h-none overflow-auto bg-black/20 rounded p-2 border border-soft text-xs leading-relaxed">
+            <div
+              ref={transcriptRef}
+              className="max-h-[300px] overflow-auto bg-black/20 rounded p-2 border border-soft text-xs leading-relaxed"
+            >
               <pre className="whitespace-pre-wrap text-slate-300">
                 {transcript || <span className="muted italic">(transcripción aparecerá aquí)</span>}
               </pre>
