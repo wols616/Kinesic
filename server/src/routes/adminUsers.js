@@ -4,7 +4,7 @@ const { z } = require('zod')
 const { getPool } = require('../db')
 const { requireAuth, requireRole } = require('../auth/middleware')
 const { hashPassword, generatePassword } = require('../auth/passwords')
-const { asyncHandler } = require('./_utils')
+const { asyncHandler, toSvIso } = require('./_utils')
 
 const adminUsersRouter = express.Router()
 
@@ -20,7 +20,8 @@ adminUsersRouter.get(
        ORDER BY created_at DESC
        LIMIT 500`
     )
-    res.json({ users: rows })
+    const users = (rows || []).map((u) => ({ ...u, created_at: toSvIso(u.created_at) }))
+    res.json({ users })
   })
 )
 
@@ -38,7 +39,7 @@ adminUsersRouter.get(
     )
     const user = rows[0]
     if (!user) return res.status(404).json({ error: 'User not found' })
-    res.json({ user })
+    res.json({ user: { ...user, created_at: toSvIso(user.created_at) } })
   })
 )
 

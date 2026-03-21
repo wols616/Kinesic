@@ -2,6 +2,8 @@ const mysql = require('mysql2/promise')
 
 let pool
 
+const SV_TZ_OFFSET = process.env.APP_TZ_OFFSET || '-06:00'
+
 function getPool() {
   if (!pool) {
     pool = mysql.createPool({
@@ -13,7 +15,17 @@ function getPool() {
       waitForConnections: true,
       connectionLimit: 10,
       namedPlaceholders: true,
-      timezone: 'Z',
+      dateStrings: true,
+      timezone: SV_TZ_OFFSET,
+    })
+
+    // Ensure TIMESTAMP conversions and NOW()/CURRENT_TIMESTAMP reflect El Salvador time (UTC-6)
+    pool.on('connection', (conn) => {
+      try {
+        conn.query(`SET time_zone = '${SV_TZ_OFFSET}'`)
+      } catch (_) {
+        // ignore
+      }
     })
   }
   return pool

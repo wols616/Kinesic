@@ -5,7 +5,7 @@ const { getPool } = require('../db')
 const { verifyPassword } = require('../auth/passwords')
 const { signAccessToken } = require('../auth/jwt')
 const { requireAuth } = require('../auth/middleware')
-const { asyncHandler } = require('./_utils')
+const { asyncHandler, toSvIso } = require('./_utils')
 
 const authRouter = express.Router()
 
@@ -71,7 +71,7 @@ authRouter.get(
       username: user.username,
       fullName: user.full_name,
       role: user.role,
-      createdAt: user.created_at,
+      createdAt: toSvIso(user.created_at),
     })
   })
 )

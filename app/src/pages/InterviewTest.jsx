@@ -362,7 +362,6 @@ export default function InterviewTest({ allowProfileSelection = true }) {
             method: 'POST',
             token,
             body: {
-              finishedAt: new Date().toISOString(),
               metadata: {
                 profileId: selectedProfile?.id,
                 profileName: selectedProfile?.name,

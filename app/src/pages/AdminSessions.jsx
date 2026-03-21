@@ -12,6 +12,13 @@ function safeJsonParse(value) {
   }
 }
 
+function formatSvDateTime(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value)
+  return d.toLocaleString('es-SV', { timeZone: 'America/El_Salvador' })
+}
+
 export default function AdminSessions() {
   const { token } = useAuth()
 
@@ -80,7 +87,7 @@ export default function AdminSessions() {
                     </div>
                     <div className="text-right">
                       <p className="text-xs muted">{s.simulator}</p>
-                      <p className="text-[11px] muted">{s.started_at ? new Date(s.started_at).toLocaleString() : ''}</p>
+                      <p className="text-[11px] muted">{formatSvDateTime(s.started_at)}</p>
                     </div>
                   </div>
                   {meta?.profileName && <p className="text-xs muted mt-2">Perfil: {meta.profileName}</p>}

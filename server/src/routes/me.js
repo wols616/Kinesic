@@ -1,7 +1,7 @@
 const express = require('express')
 const { getPool } = require('../db')
 const { requireAuth } = require('../auth/middleware')
-const { asyncHandler } = require('./_utils')
+const { asyncHandler, toSvIso } = require('./_utils')
 
 const meRouter = express.Router()
 
@@ -18,7 +18,12 @@ meRouter.get(
        LIMIT 200`,
       { userId: req.auth.userId }
     )
-    res.json({ sessions: rows })
+    const sessions = (rows || []).map((s) => ({
+      ...s,
+      started_at: toSvIso(s.started_at),
+      finished_at: toSvIso(s.finished_at),
+    }))
+    res.json({ sessions })
   })
 )
 
@@ -50,7 +55,17 @@ meRouter.get(
       { sessionId }
     )
 
-    res.json({ session, results })
+    res.json({
+      session: {
+        ...session,
+        started_at: toSvIso(session.started_at),
+        finished_at: toSvIso(session.finished_at),
+      },
+      results: (results || []).map((r) => ({
+        ...r,
+        created_at: toSvIso(r.created_at),
+      })),
+    })
   })
 )
 

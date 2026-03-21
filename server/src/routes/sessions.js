@@ -73,7 +73,7 @@ sessionsRouter.post(
         throw err
       }
 
-      const finishedAt = data.finishedAt ? new Date(data.finishedAt) : new Date()
+      const finishedAt = data.finishedAt ? new Date(data.finishedAt) : null
 
       // Merge metadata (existing + new)
       let mergedMetadata = null
@@ -86,7 +86,7 @@ sessionsRouter.post(
 
       await conn.execute(
         `UPDATE simulation_sessions
-         SET finished_at = :finishedAt, metadata = :metadata
+         SET finished_at = COALESCE(:finishedAt, NOW()), metadata = :metadata
          WHERE id = :id`,
         {
           id: sessionId,
